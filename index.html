@@ -192,6 +192,8 @@ textarea{width:100%;min-height:150px;font-size:11px;font-family:Consolas,monospa
         <div><input type="number" id="sSoon" min="0" max="60"> days <div class="h">Order-by date = earliest promised date minus the supplier lead time. Red when it has passed, amber when inside this window.</div></div>
         <label>Default lead time</label>
         <div><input type="number" id="sLead" min="0" max="120"> days <div class="h">Used when Sage has no lead time for the preferred supplier.</div></div>
+        <label>Staff portal address</label>
+        <div><input type="url" id="sPortal" placeholder="https://…/apps/POtracker/"><div class="h">Once POtracker runs on the site server, put its address here and publish: this GitHub page then shows a "moved" notice and warns before publishing.</div></div>
       </div>
     </div>
     <div class="foot">
@@ -215,9 +217,21 @@ textarea{width:100%;min-height:150px;font-size:11px;font-family:Consolas,monospa
      need = (SO outstanding − SO allocated) − free stock − PO outstanding
    ═══════════════════════════════════════════════════════════════════════ */
 const LS_RAW='potracker_raw', LS_TS='potracker_ts', LS_SET='potracker_settings', LS_DISMISSED='potracker_dismissed';
+/* 26 Dec 2026: the staff portal. Served under /apps/POtracker/ on the site server, data.json is read from
+   GET /api/data/po/data and published with PUT as the signed-in user (no token on the PC); the planner feeds
+   come from /feeds/<repo>/<file>. The committed data.json seeds the store on the first open after the move.
+   GitHub Pages is unchanged, apart from a "moved" notice once Settings holds the portal address. */
+const ON_PORTAL=/^\/apps\//.test(location.pathname), PORTAL_APP='po';
+const feedUrl=f=>ON_PORTAL?'/feeds/'+f:'https://luke5446.github.io/'+f;
+function sharedJson(file){const local=()=>fetch(file+'?t='+Date.now(),{cache:'no-store'}).then(r=>{if(r.status===404)return null;if(!r.ok)throw new Error('HTTP '+r.status);return r.json()});
+  if(!ON_PORTAL)return local();
+  return fetch('/api/data/'+PORTAL_APP+'/'+file.replace(/\.json$/,'')+'?t='+Date.now(),{cache:'no-store'}).then(r=>{if(r.status===404)return local();if(r.status===401){location.href='/?next='+encodeURIComponent(location.pathname+location.search);throw new Error('signed out')}if(!r.ok)throw new Error('portal said '+r.status);return r.json()})}
+function portalWrite(file,obj){return fetch('/api/data/'+PORTAL_APP+'/'+file.replace(/\.json$/,''),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)}).then(r=>{if(r.status===403)throw new Error('your portal login is view only here');if(r.status===401)throw new Error('signed out of the portal – sign in again');if(!r.ok)throw new Error('portal refused the save ('+r.status+')');return true})}
+function portalBanner(){if(ON_PORTAL||!SET.portalUrl)return;let b=document.getElementById('movedBanner');if(!b){b=document.createElement('div');b.id='movedBanner';b.style.cssText='background:#991b1b;color:#fff;font-weight:700;padding:8px 14px;text-align:center;font-size:14px';document.body.insertBefore(b,document.body.firstChild)}
+  const u=String(SET.portalUrl).replace(/[<>"]/g,'');b.innerHTML='&#9888; POtracker has moved to the staff portal: <a href="'+u+'" style="color:#fde68a">'+u+'</a>. This GitHub page is kept as a read-only copy.'}
 const DEF_SET={
   made:['Tibard','Oliver Harvey','Clockwork','Clockwork Clothing','Clockwork Giant Clothing'],
-  groups:['54'], holdSO:false, soon:7, lead:5
+  groups:['54'], holdSO:false, soon:7, lead:5, portalUrl:''   // portalUrl: the app's address on the staff portal once it has moved there (26 Dec 2026)
 };
 let SET=loadSettings();
 let DISMISSED=lsGet(LS_DISMISSED,{});      // key co|code → {at, code, name, sup, need}
@@ -602,6 +616,7 @@ function clearSaved(){
 function openSettings(){
   document.getElementById('sMade').value=SET.made.join('\n');
   document.getElementById('sGroups').value=SET.groups.join(', ');
+  document.getElementById('sPortal').value=SET.portalUrl||'';
   document.getElementById('sHoldSO').checked=!!SET.holdSO;
   document.getElementById('sSoon').value=SET.soon;
   document.getElementById('sLead').value=SET.lead;
@@ -614,6 +629,7 @@ function saveSettings(){
   SET.holdSO=document.getElementById('sHoldSO').checked;
   SET.soon=Math.max(0,parseInt(document.getElementById('sSoon').value)||0);
   SET.lead=Math.max(0,parseInt(document.getElementById('sLead').value)||0);
+  SET.portalUrl=document.getElementById('sPortal').value.trim();portalBanner();
   lsSet(LS_SET,SET);build();render();
   document.getElementById('setMsg').textContent='Saved.';document.getElementById('setMsg').className='msg ok';setTimeout(()=>closeOv('setOv'),600);
 }
@@ -634,13 +650,13 @@ function saveSettings(){
    the last container are shown as not covered, with the next container
    order date from the stock planner.
    ═══════════════════════════════════════════════════════════════════════ */
-const SP_URL='https://luke5446.github.io/Tibard-Stock-Planner/data.json';
+const SP_URL=feedUrl('Tibard-Stock-Planner/data.json');   // /feeds/… on the portal
 let SP={ok:false,err:'',cPOs:[],stock:{},desc:{},nextContDate:'',savedAt:'',at:null};
 let DELAY=null;   // cached lines, rebuilt when the data or the plan changes
 // The production planner's published SOPDemand paste (Tibard-Productionplan/
 // data.json): the same sales order lines, pasted there most mornings. When it
 // is newer than this page's paste the delays tab uses it, so the two agree.
-const PP_URL='https://luke5446.github.io/Tibard-Productionplan/data.json';
+const PP_URL=feedUrl('Tibard-Productionplan/data.json');
 let PP={ok:false,lines:[],pastedAt:''};
 function fetchProductionPlan(){
   fetch(PP_URL+'?t='+Date.now()).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(s=>{
@@ -813,9 +829,10 @@ function applyMode(){
    a red warning asks for one (26 Oct 2026; before that the file was
    downloaded to upload and commit by hand). (Luke, 19 Oct 2026) */
 const PUB_REPO='Luke5446/POtracker', PUB_API='https://api.github.com/repos/'+PUB_REPO+'/contents/data.json', LS_TOKEN='potracker_token';
-function pubToken(){try{return localStorage.getItem(LS_TOKEN)||''}catch(e){return ''}}
+function pubToken(){if(ON_PORTAL)return 'portal';try{return localStorage.getItem(LS_TOKEN)||''}catch(e){return ''}}   // on the portal the signed-in user stands in for the token
 function pubSetup(){
   if(!IS_EDITOR)return;
+  if(ON_PORTAL){alert('On the staff portal, Publish saves through your login. No GitHub token is needed on this PC.');return}
   const cur=pubToken();
   let t=prompt(cur?'This PC can publish straight to GitHub. Paste a new token to replace it, or clear the box to remove it (Publish then stops until a token is added).':'Paste the GitHub token for publishing (a fine-grained token that can write the '+PUB_REPO+' repo, Contents: read and write).',cur?'(kept)':'');
   if(t===null)return;
@@ -823,7 +840,7 @@ function pubSetup(){
   try{if(!t)localStorage.removeItem(LS_TOKEN);else if(t!=='(kept)')localStorage.setItem(LS_TOKEN,t)}catch(e){alert('Could not keep the token in this browser.')}
   pubRefreshBtn();
 }
-function pubRefreshBtn(){const b=document.getElementById('pubSetupBtn');if(b)b.innerHTML=pubToken()?'&#9881; Token':'&#9881; Set up this PC';const pb=document.getElementById('pubBtn');if(pb)pb.title=pubToken()?'Puts data.json into the repo; the team sees it within a minute':'Needs a token: click Set up this PC and paste the publishing token';var w=document.getElementById('pubWarn'); if(w && pubToken()) w.style.display='none'; }
+function pubRefreshBtn(){const b=document.getElementById('pubSetupBtn');if(b&&ON_PORTAL)b.style.display='none';if(b)b.innerHTML=pubToken()?'&#9881; Token':'&#9881; Set up this PC';const pb=document.getElementById('pubBtn');if(pb)pb.title=pubToken()?'Puts data.json into the repo; the team sees it within a minute':'Needs a token: click Set up this PC and paste the publishing token';var w=document.getElementById('pubWarn'); if(w && pubToken()) w.style.display='none'; }
 // 26 Oct 2026: with no token on this PC, Publish no longer downloads
 // data.json (a download looked like a publish to anyone not expecting it).
 // It shows a red warning beside the button instead, until a token is set.
@@ -844,6 +861,7 @@ let pubBusy=false;
 function publishTeam(){
   if(!IS_EDITOR){alert('View-only mode.');return}
   if(pubBusy)return;
+  if(!ON_PORTAL&&SET.portalUrl&&!confirm('POtracker has moved to the staff portal:\n'+SET.portalUrl+'\n\nPublish to GitHub from this old address anyway?'))return;
   const raw=localStorage.getItem(LS_RAW)||'';
   if(!raw||!DATA.stk.length){alert('Paste today\'s data first.');return}
   const state={raw,ts:DATA.ts||new Date().toISOString(),dismissed:DISMISSED,settings:SET,so:DATA.so.length,po:DATA.po.length,stk:DATA.stk.length,savedAt:new Date().toISOString()};
@@ -853,7 +871,9 @@ function publishTeam(){
   pubBusy=true;pb.innerHTML='&#8987; Publishing&hellip;';
   const done=(ok,err)=>{pubBusy=false;pb.innerHTML=was;
     if(ok){pb.innerHTML='&#10003; Published';setTimeout(()=>{pb.innerHTML=was},4000);const bd=document.getElementById('bannerDate');if(bd)bd.textContent='(published '+new Date(state.savedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})+')'}
+    else if(ON_PORTAL)alert('The portal did not take the publish ('+err+'). Nothing was saved; try again in a moment.')
     else publishDownload(json,'GitHub did not take the publish ('+err+').')};
+  if(ON_PORTAL){portalWrite('data.json',state).then(()=>done(true)).catch(e=>done(false,String(e.message||e)));return}
   const headers={'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json'};
   const attempt=n=>{
     fetch(PUB_API+'?t='+Date.now(),{headers,cache:'no-store'})
@@ -866,10 +886,11 @@ function publishTeam(){
   attempt(1);
 }
 function fetchShared(cb,localTs){
-  fetch('data.json?t='+Date.now()).then(r=>{if(!r.ok)throw new Error('no data.json');return r.json()}).then(s=>{
+  sharedJson('data.json').then(s=>{   // the portal store, else data.json next to the page
     if(s&&s.raw&&localTs&&(s.ts||'')<=localTs){if(cb)cb(true);return}   // this PC's paste is as new or newer: keep it
     if(s&&s.raw){
       if(s.settings)SET=Object.assign({},DEF_SET,s.settings);
+      portalBanner();
       DISMISSED=s.dismissed||{};
       if(IS_EDITOR){lsSet(LS_SET,SET);lsSet(LS_DISMISSED,DISMISSED);try{localStorage.setItem(LS_RAW,s.raw);localStorage.setItem(LS_TS,s.ts||'')}catch(e){}}
       applyRaw(s.raw,s.ts||null);
@@ -883,7 +904,7 @@ function fetchShared(cb,localTs){
 // LS_TOKEN before it was defined and so showed "Set up this PC" on every
 // load, though the token was there - Luke, 19 Oct 2026)
 (function init(){
-  applyMode();pubRefreshBtn();
+  applyMode();pubRefreshBtn();portalBanner();
   fetchStockPlan();fetchProductionPlan();
   if(IS_EDITOR){
     const raw=localStorage.getItem(LS_RAW);
